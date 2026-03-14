@@ -1,5 +1,23 @@
 const STORAGE_KEY = 'link-preview-cards';
 
+// Pinned cards always appear and cannot be removed
+const PINNED_URLS = ['https://coral.scottreule.com'];
+
+function isPinned(url) {
+  try {
+    const norm = u => new URL(u).href.replace(/\/$/, '');
+    return PINNED_URLS.some(p => norm(p) === norm(url));
+  } catch { return false; }
+}
+
+const CARD_ACCENTS = ['#ff6b9d','#c77dff','#48cae4','#ffd166','#06d6a0','#ff8500'];
+let accentIndex = 0;
+function nextAccent() {
+  const color = CARD_ACCENTS[accentIndex % CARD_ACCENTS.length];
+  accentIndex++;
+  return color;
+}
+
 const form = document.getElementById('url-form');
 const input = document.getElementById('url-input');
 const addBtn = document.getElementById('add-btn');
@@ -63,6 +81,10 @@ function createCard(data) {
   const wrapper = document.createElement('div');
   wrapper.className = 'card-wrapper';
   wrapper.dataset.url = data.url;
+  const accent = data._accent || nextAccent();
+  data._accent = accent;
+
+  const pinned = isPinned(data.url);
 
   const removeBtn = document.createElement('button');
   removeBtn.className = 'card-remove';
@@ -74,6 +96,15 @@ function createCard(data) {
     e.stopPropagation();
     removeCard(data.url);
   });
+  if (pinned) removeBtn.style.display = 'none';
+
+  if (pinned) {
+    const pin = document.createElement('div');
+    pin.className = 'card-pin';
+    pin.title = 'Pinned';
+    pin.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>`;
+    wrapper.appendChild(pin);
+  }
 
   const link = document.createElement('a');
   link.className = 'preview-card';
@@ -81,6 +112,18 @@ function createCard(data) {
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.title = `Open ${data.url}`;
+  link.style.setProperty('--card-accent', accent);
+
+  // Ripple on click
+  link.addEventListener('click', (e) => {
+    const rect = link.getBoundingClientRect();
+    const ripple = document.createElement('span');
+    ripple.className = 'ripple';
+    const size = Math.max(rect.width, rect.height);
+    ripple.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - rect.left - size/2}px;top:${e.clientY - rect.top - size/2}px`;
+    link.appendChild(ripple);
+    ripple.addEventListener('animationend', () => ripple.remove());
+  });
 
   // Image section
   if (data.image) {
@@ -183,6 +226,7 @@ function renderAll() {
 }
 
 function removeCard(url) {
+  if (isPinned(url)) return; // cannot remove pinned cards
   const cards = loadCards().filter(c => c.url !== url);
   saveCards(cards);
 
@@ -213,6 +257,9 @@ async function fetchPreview(url) {
       showToast(data.error || 'Failed to fetch preview.');
       return;
     }
+
+    // Assign accent color before saving
+    data._accent = nextAccent();
 
     // Save and render
     const cards = loadCards();
@@ -274,4 +321,41 @@ form.addEventListener('submit', async (e) => {
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 
+async function ensurePinnedCards() {
+  const cards = loadCards();
+  const existing = new Set(cards.map(c => {
+    try { return new URL(c.url).href.replace(/\/$/, ''); } catch { return c.url; }
+  }));
+
+  for (const url of PINNED_URLS) {
+    const norm = new URL(url).href.replace(/\/$/, '');
+    if (!existing.has(norm)) {
+      // Silently fetch in background — show skeleton while loading
+      const skeleton = createSkeletonCard();
+      container.appendChild(skeleton);
+      try {
+        const res = await fetch('/api/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          data._accent = nextAccent();
+          const updated = loadCards();
+          updated.push(data);
+          saveCards(updated);
+          skeleton.replaceWith(createCard(data));
+        } else {
+          skeleton.remove();
+        }
+      } catch {
+        skeleton.remove();
+      }
+      updateEmptyState(loadCards());
+    }
+  }
+}
+
 renderAll();
+ensurePinnedCards();
